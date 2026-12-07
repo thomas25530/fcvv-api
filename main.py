@@ -19,6 +19,8 @@ from fastapi.responses import HTMLResponse
 from itsdangerous import URLSafeTimedSerializer
 import resend
 
+from html import escape
+
 # 1. Initialisation de Firebase
 db = None
 try:
@@ -108,38 +110,114 @@ def verifier_token_validation(token: str):
     except Exception:
         return None
 
-def envoyer_email_notif_admin(raw_nom: str, categorie: str, id_utilisateur: str,demande_admin: bool = False):
+def envoyer_email_notif_admin(raw_nom: str,categorie: str,id_utilisateur: str,demande_admin: bool = False):
+    raw_nom_html = escape(raw_nom)
+    categorie_html = escape(categorie)
     timestamp_str = datetime.now(timezone.utc).strftime("%d/%m/%Y à %H:%M:%S (UTC)")
-    token = generer_token_validation(id_utilisateur, categorie)
-    lien_validation = f"{API_BASE_URL}/users/validate?token={token}"
+    token = generer_token_validation(id_utilisateur,categorie)
+    lien_validation = (f"{API_BASE_URL}/users/validate?token={token}")
     role_demande = "ADMIN" if demande_admin else "PARENT"
-
+    # ==================================================
+    # Récupération des joueurs associés
+    # ==================================================
+    liste_joueurs = []
+    try:
+        doc = (db.collection("users").document(id_utilisateur).get())
+        if doc.exists:
+            data = doc.to_dict()
+            joueurs_par_categorie = data.get("joueurs_par_categorie",{})
+            if isinstance(joueurs_par_categorie, dict):
+                liste_joueurs = joueurs_par_categorie.get(categorie,[])
+                if not isinstance(liste_joueurs, list):
+                    liste_joueurs = []
+    except Exception as e:
+        print(f"[EMAIL] Erreur lecture joueurs : {e}")
+    joueurs_html = ""
+    nb_joueurs = len(liste_joueurs)
+    if liste_joueurs:
+        joueurs_html = "<ul>"
+        for joueur in liste_joueurs:
+            joueurs_html += (f"<li><strong>{escape(str(joueur))}</strong></li>")
+        joueurs_html += "</ul>"
+    else:
+        joueurs_html = ("<p><i>Aucun joueur associé</i></p>")
+    # ==================================================
+    # contenu email
+    # ==================================================
     html_content = f"""
     <html>
-      <body style="font-family: Arial, sans-serif; color: #333;">
-        <h2>🔔 Nouvelle demande d'accès FCVV</h2>
-        <p>Un nouvel utilisateur demande l'accès au vestiaire :</p>
-        <ul>
-          <li><strong>Nom / Prénom :</strong> {raw_nom}</li>
-          <li><strong>Catégorie :</strong> {categorie}</li>
-          <li><strong>Horodatage :</strong> {timestamp_str}</li>
-        </ul>
-        <br/>
-        <a href="{lien_validation}" 
-           style="background-color: #16A34A; color: white; padding: 12px 24px; text-decoration: none; font-weight: bold; border-radius: 6px; display: inline-block;">
-        
-           ✅ Valider l'accès (Passer en {role_demande})
-        
-        </a>
-      </body>
+    <body style="font-family: Arial, sans-serif; color: #333;">
+
+    <h2>🔔 Nouvelle demande d'accès FCVV</h2>
+
+    <p>
+    Un utilisateur souhaite accéder au vestiaire.
+    </p>
+
+    <table style="
+    border-collapse: collapse;
+    margin-bottom:20px;
+    ">
+    <tr>
+        <td style="padding:4px 12px;">
+            <strong>Parent :</strong>
+        </td>
+        <td>{raw_nom_html}</td>
+    </tr>
+
+    <tr>
+        <td style="padding:4px 12px;">
+            <strong>Rôle demandé :</strong>
+        </td>
+        <td>{role_demande}</td>
+    </tr>
+
+    <tr>
+        <td style="padding:4px 12px;">
+            <strong>Catégorie :</strong>
+        </td>
+        <td>{categorie_html}</td>
+    </tr>
+
+    <tr>
+        <td style="padding:4px 12px;">
+            <strong>Date :</strong>
+        </td>
+        <td>{timestamp_str}</td>
+    </tr>
+    </table>
+
+    <h3>👦 Joueur(s) associé(s) ({nb_joueurs})</h3>
+
+    {joueurs_html}
+
+    <br>
+
+    <a href="{lien_validation}"
+    style="
+    background-color:#16A34A;
+    color:white;
+    padding:12px 24px;
+    text-decoration:none;
+    font-weight:bold;
+    border-radius:6px;
+    display:inline-block;
+    ">
+    ✅ Valider l'accès
+    </a>
+
+    </body>
     </html>
     """
-
+    
     try:
+        joueurs_subject = ", ".join(str(joueur) for joueur in liste_joueurs)
+        if not joueurs_subject:
+            joueurs_subject = "Aucun joueur"
         resend.Emails.send({
             "from": "FCVV App <onboarding@resend.dev>",
             "to": ADMIN_EMAIL,
-            "subject": f"[FCVV] Inscription en attente : {raw_nom} ({categorie}) - {role_demande}",
+            "subject": (f"[FCVV] Inscription {categorie} | "f"{raw_nom} | "f"{role_demande} | "f"{joueurs_subject}"),
             "html": html_content
         })
     except Exception as e:
