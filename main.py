@@ -116,6 +116,7 @@ def envoyer_email_notif_admin(raw_nom: str,categorie: str,id_utilisateur: str,de
     timestamp_str = datetime.now(timezone.utc).strftime("%d/%m/%Y à %H:%M:%S (UTC)")
     token = generer_token_validation(id_utilisateur,categorie)
     lien_validation = (f"{API_BASE_URL}/users/validate?token={token}")
+    lien_refus = (f"{API_BASE_URL}/users/reject?token={token}")
     role_demande = "ADMIN" if demande_admin else "PARENT"
     # ==================================================
     # Récupération des joueurs associés
@@ -202,8 +203,22 @@ def envoyer_email_notif_admin(raw_nom: str,categorie: str,id_utilisateur: str,de
     font-weight:bold;
     border-radius:6px;
     display:inline-block;
+    margin-right:10px;
     ">
     ✅ Valider l'accès
+    </a>
+    
+    <a href="{lien_refus}"
+    style="
+    background-color:#DC2626;
+    color:white;
+    padding:12px 24px;
+    text-decoration:none;
+    font-weight:bold;
+    border-radius:6px;
+    display:inline-block;
+    ">
+    ❌ Refuser l'accès
     </a>
 
     </body>
@@ -274,6 +289,77 @@ def valider_utilisateur_via_email(token: str = Query(...)):
                 pour la catégorie <strong>{categorie}</strong>.
             </p>
         </body>
+    </html>
+    """
+
+@app.get("/users/reject", response_class=HTMLResponse)
+def refuser_utilisateur_via_email(token: str = Query(...)):
+    check_db()
+    data = verifier_token_validation(token)
+    if not data:
+        return "<h1>❌ Lien invalide ou expiré</h1>"
+    id_utilisateur = data["id"]
+    categorie = data["cat"]
+    doc_ref = db.collection("users").document(id_utilisateur)
+    doc_snapshot = doc_ref.get()
+    if not doc_snapshot.exists:
+        raise HTTPException(status_code=404,detail="Utilisateur non trouvé")
+    user_data = doc_snapshot.to_dict()
+    roles_dict = user_data.get("roles_par_categorie",{})
+    joueurs_dict = user_data.get("joueurs_par_categorie",{})
+    demandes_admin_dict = user_data.get("demandes_admin_par_categorie",{})
+    if not isinstance(roles_dict, dict):
+        roles_dict = {}
+    if not isinstance(joueurs_dict, dict):
+        joueurs_dict = {}
+    if not isinstance(demandes_admin_dict, dict):
+        demandes_admin_dict = {}
+    # ======================================================
+    # Suppression de la catégorie refusée
+    # ======================================================
+    roles_dict.pop(categorie, None)
+    joueurs_dict.pop(categorie, None)
+    demandes_admin_dict.pop(categorie, None)
+    # ======================================================
+    # Notification utilisateur
+    # ======================================================
+    try:
+        envoyer_notif_utilisateur_avec_badge(
+            id_utilisateur=id_utilisateur,
+            titre="FCVV - Accès refusé",
+            corps=(
+                f"Votre demande d'accès à la catégorie "
+                f"{categorie} a été refusée. Veuillez contacter le responsable de catégorie."
+            ),
+            categorie=categorie,
+            notif_type="refus",
+        )
+    except Exception as e:
+        print(f"[REFUS NOTIFICATION ERROR] {e}")
+    # ======================================================
+    # Plus aucune catégorie => suppression du compte
+    # ======================================================
+    if not roles_dict:
+        doc_ref.delete()
+    else:
+        doc_ref.update({
+            "roles_par_categorie": roles_dict,
+            "joueurs_par_categorie": joueurs_dict,
+            "demandes_admin_par_categorie": demandes_admin_dict
+        })
+    return f"""
+    <html>
+    <body style="font-family: Arial; text-align: center; padding-top: 50px;">
+    <h1 style="color: #DC2626;">
+        ❌ Accès refusé
+    </h1>
+    <p>
+    Le membre
+    <strong>{user_data.get('nom', id_utilisateur)}</strong>
+    a été refusé pour la catégorie
+    <strong>{categorie}</strong>.
+    </p>
+    </body>
     </html>
     """
 
